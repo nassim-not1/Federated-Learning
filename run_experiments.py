@@ -23,6 +23,8 @@ from uuid import uuid4
 # Gestion des arguments transmis depuis le terminal.
 import argparse
 
+from d4.config import Settings, load_project_config
+
 
 # ==================================================
 # 1. CONFIGURATION GÉNÉRALE
@@ -38,7 +40,6 @@ PROJECT_DIR = Path(__file__).resolve().parent
 SUPERLINK = "local-deployment"
 
 # Dossier principal contenant les résultats.
-RESULTS_DIR = Path.home() / "d4-results"
 
 
 # ==================================================
@@ -99,53 +100,28 @@ EXPERIMENTS = [
 
 
 # ==================================================
-# 3. PARAMÈTRES COMMUNS AUX EXPÉRIENCES
+# 3. PARAMÈTRES SPÉCIFIQUES AUX CAMPAGNES
 # ==================================================
 
-# Toutes les expériences doivent utiliser les mêmes
-# paramètres pour permettre une comparaison équitable.
-COMMON_CONFIG = {
-
-    # Hyperparamètres d'entraînement.
-    "num-server-rounds": 3,
-    "local-epochs": 5,
-    "learning-rate": 0.01,
-    "batch-size": 32,
-
-    # Configuration des données.
-    "num-samples": 200,
-    "non-iid-ratio": 0.9,
-
-    # Reproductibilité.
-    "model-seed": 42,
-    "data-seed": 42,
-
-    # Coefficient FedProx.
-    "proximal-mu": 0.1,
-
-    # Configuration de l'évaluation globale.
-    "centralized-evaluation": True,
-    "test-num-samples": 1000,
-    "test-seed": 2026,
-    "test-batch-size": 64,
-
-    # Désactivation de l'évaluation fédérée.
-    # Nous utilisons uniquement le test fixe du serveur.
-    "fraction-evaluate": 0.0,
-
-    # Configuration des deux clients.
+# Les valeurs par défaut restent dans pyproject.toml.
+# Ces paramètres sont uniquement les contraintes
+# volontaires du protocole expérimental.
+CAMPAIGN_OVERRIDES = {
+    # Utiliser tous les clients disponibles.
     "fraction-train": 1.0,
+
+    # Utiliser uniquement l'évaluation centralisée.
+    "fraction-evaluate": 0.0,
+    "centralized-evaluation": True,
+
+    # Le protocole expérimental actuel exige deux clients.
     "min-train-nodes": 2,
     "min-available-nodes": 2,
 
-    # Fonctionnalités développées précédemment.
+    # Garantir la disponibilité des résultats comparatifs.
     "communication-monitoring": True,
     "export-metrics": True,
-    "save-global-model": True,
-
-    # Configuration de la défaillance simulée.
-    "dropout-client": 1,
-    "dropout-round": 2
+    "save-global-model": True
 }
 
 
@@ -204,15 +180,21 @@ def run_experiment(experiment, campaign_id, common_config):
 
     # Chaque expérience possède son propre dossier.
     #
-    # Notre metrics.py résout les chemins relatifs
-    # depuis le dossier personnel de l'utilisateur.
-    relative_dir = (
-        f"d4-results/{campaign_id}/{name}"
+    # Construire le dossier propre à cette expérience
+    # à partir du dossier configuré par l'utilisateur.
+    output_dir = (
+        Path(common_config["results-dir"])
+        / campaign_id
+        / name
     )
 
-    config["results-dir"] = relative_dir
+    # Enregistrer le chemin dans la configuration Flower.
+    config["results-dir"] = output_dir.as_posix()
 
-    # Conversion du dictionnaire en configuration Flower.
+    # Valider tous les paramètres avant de lancer Flower.
+    Settings.from_config(config)
+
+    # Convertir la configuration en arguments CLI.
     run_config = build_run_config(config)
 
     # Recherche de l'exécutable Flower.
@@ -258,7 +240,10 @@ def run_experiment(experiment, campaign_id, common_config):
     )
 
     # Recherche du dossier de cette expérience.
-    experiment_dir = Path.home() / relative_dir
+    # Résoudre le chemin de l'expérience.
+    experiment_dir = output_dir.expanduser()
+    if not experiment_dir.is_absolute():
+        experiment_dir = Path.home() / experiment_dir
 
     # Recherche du fichier JSON généré par metrics.py.
     json_files = list(
@@ -439,6 +424,11 @@ def save_summary(summaries, campaign_dir):
 
 def main():
 
+    # Charger les paramètres de référence du projet.
+    defaults = load_project_config(
+        PROJECT_DIR / "pyproject.toml"
+    )
+
     # Configuration des arguments du script.
     parser = argparse.ArgumentParser()
 
@@ -447,7 +437,8 @@ def main():
     parser.add_argument(
         "--rounds",
         type=int,
-        default=3
+        # Utiliser le nombre de rounds défini dans le TOML.
+        default=defaults["num-server-rounds"]
     )
 
     # Permet de lancer seulement deux expériences
@@ -464,9 +455,14 @@ def main():
     if args.rounds < 2:
         parser.error("Utilise au moins deux rounds.")
 
-    # Configuration commune de cette campagne.
-    common_config = COMMON_CONFIG.copy()
-    common_config["num-server-rounds"] = args.rounds
+    # Fusionner les valeurs par défaut et les contraintes
+    # spécifiques aux campagnes expérimentales.
+    common_config = {
+        **defaults,
+        **CAMPAIGN_OVERRIDES,
+        # L'argument CLI est prioritaire.
+        "num-server-rounds": args.rounds
+    }
 
     # Création d'un identifiant unique pour la campagne.
     timestamp = datetime.now().strftime(
@@ -477,8 +473,18 @@ def main():
         f"campaign_{timestamp}_{uuid4().hex[:8]}"
     )
 
+    # Récupérer le dossier configuré dans pyproject.toml.
+    results_root = Path(
+        common_config["results-dir"]
+    ).expanduser()
+
+    # Les chemins relatifs sont résolus depuis
+    # le dossier personnel de l'utilisateur.
+    if not results_root.is_absolute():
+        results_root = Path.home() / results_root
+
     # Création du dossier de la campagne.
-    campaign_dir = RESULTS_DIR / campaign_id
+    campaign_dir = results_root / campaign_id
 
     campaign_dir.mkdir(
         parents=True,

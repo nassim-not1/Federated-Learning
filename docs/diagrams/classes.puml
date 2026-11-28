@@ -1,0 +1,112 @@
+@startuml d4-classes
+title D4 - Diagramme de classes et contrats
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+
+package "Contrats proposés" {
+    class Settings <<dataclass>> {
+        +strategy: str
+        +num_rounds: int
+        +learning_rate: float
+        +local_epochs: int
+        +non_iid: bool
+        +monitoring: bool
+        +from_config()
+        +validate()
+    }
+
+    class RoundMetrics <<dataclass>> {
+        +run_id: str
+        +round: int
+        +global_accuracy
+        +global_loss
+        +total_bytes
+        +failed_clients
+        +to_dict()
+    }
+
+    interface LearningBackend {
+        +create_model()
+        +load_train_data()
+        +load_test_data()
+        +train()
+        +evaluate()
+    }
+
+    interface MetricsPublisher {
+        +connect()
+        +publish(metrics)
+        +close()
+    }
+}
+
+package "Composants actuels ou conservés" {
+    class Net {
+        +forward(x)
+    }
+
+    class CommunicationMonitor {
+        +count_model_bytes(messages)
+        +configure_train(...)
+        +aggregate_train(...)
+        +configure_evaluate(...)
+        +aggregate_evaluate(...)
+        +report_round(...)
+    }
+
+    class MonitoredFedAvg
+    class MonitoredFedProx
+}
+
+package "Modules fonctionnels" {
+    class "data.py" as DataModule <<module>> {
+        +load_data(...)
+    }
+
+    class "training.py" as TrainingModule <<module>> {
+        +train(...)
+    }
+
+    class "evaluation.py" as EvaluationModule <<module>> {
+        +evaluate(...)
+    }
+
+    class "checkpoint.py" as CheckpointModule <<module>> {
+        +save_global_model(...)
+        +load_global_model(...)
+    }
+
+    class "exporter.py" as ExporterModule <<module>> {
+        +collect_metrics(...)
+        +export_metrics(...)
+    }
+}
+
+class "Flower::FedAvg" as FedAvg <<external>>
+class "Flower::FedProx" as FedProx <<external>>
+
+CommunicationMonitor <|-- MonitoredFedAvg
+CommunicationMonitor <|-- MonitoredFedProx
+FedAvg <|-- MonitoredFedAvg
+FedProx <|-- MonitoredFedProx
+
+LearningBackend ..> Net : crée
+LearningBackend ..> DataModule : charge
+LearningBackend ..> TrainingModule : entraîne
+LearningBackend ..> EvaluationModule : évalue
+CommunicationMonitor --> RoundMetrics : alimente
+ExporterModule ..> RoundMetrics : sérialise
+CheckpointModule ..> Net : sauvegarde / restaure
+Settings ..> RoundMetrics : configuration du run
+
+note top of Settings
+Proposé en R03,
+pas encore implémenté.
+end note
+
+note top of MetricsPublisher
+Contrat futur pour MQTT.
+end note
+
+@enduml

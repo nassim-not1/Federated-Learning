@@ -1,0 +1,91 @@
+@startuml d4-packages
+title D4 - Diagramme de packages
+
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+package "Federated-Learning" as project {
+    package "d4" as d4 {
+        artifact "server_app.py\n(point d'entrée conservé)" as server_app
+        artifact "client_app.py\n(point d'entrée conservé)" as client_app
+
+        package "config" as config {
+            artifact "settings.py" as settings
+            artifact "validation.py" as validation
+        }
+
+        package "federated" as federated {
+            artifact "server.py" as federated_server
+            artifact "client.py" as federated_client
+            artifact "strategy_factory.py" as strategy_factory
+            artifact "dropout.py" as dropout
+        }
+
+        package "learning" as learning {
+            artifact "data.py" as data
+            artifact "model.py" as model
+            artifact "training.py" as training
+            artifact "evaluation.py" as evaluation
+        }
+
+        package "monitoring" as monitoring {
+            artifact "communication.py" as communication
+            artifact "metrics.py" as metrics
+            artifact "exporter.py" as exporter
+        }
+
+        package "storage" as storage {
+            artifact "checkpoint.py" as checkpoint
+            artifact "paths.py" as paths
+        }
+
+        package "privacy" as privacy {
+            artifact "differential_privacy.py" as differential_privacy
+            artifact "accountant.py" as accountant
+        }
+
+        package "integration" as integration {
+            artifact "mqtt_publisher.py" as mqtt_publisher
+        }
+
+        package "experiments" as experiments {
+            artifact "scenarios.py" as scenarios
+            artifact "runner.py" as runner
+            artifact "comparison.py" as comparison
+        }
+    }
+
+    package "tests" as tests
+    package "scripts" as scripts {
+        artifact "check_model.py" as check_model
+    }
+    artifact "run_experiments.py" as run_experiments
+}
+
+server_app ..> config
+server_app ..> federated
+client_app ..> config
+client_app ..> federated
+
+federated ..> learning
+federated ..> monitoring
+federated ..> storage
+federated ..> privacy
+monitoring ..> storage
+monitoring ..> integration
+experiments ..> config
+experiments ..> federated
+experiments ..> monitoring
+run_experiments ..> experiments
+tests ..> d4
+scripts ..> storage
+
+note right of privacy
+Extension Opacus future.
+end note
+
+note right of integration
+Extension MQTT future.
+end note
+
+@enduml

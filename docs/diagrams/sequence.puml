@@ -1,0 +1,66 @@
+@startuml d4-sequence
+title D4 - Séquence d'un round fédéré
+
+autonumber
+
+actor "Experiment runner" as runner
+participant "ServerApp" as server
+participant "Flower strategy\nFedAvg / FedProx" as strategy
+participant "ClientApp 0" as client0
+participant "ClientApp 1..N" as clientn
+participant "LearningBackend" as learning
+participant "Privacy adapter\n(Opacus futur)" as privacy
+participant "Monitoring" as monitoring
+participant "Storage" as storage
+participant "MetricsPublisher\n(MQTT futur)" as publisher
+
+loop Pour chaque round fédéré
+    runner -> server : démarrer / poursuivre le run
+    server -> strategy : configure_train(round, global_model)
+    strategy -> client0 : modèle global + configuration
+    strategy -> clientn : modèle global + configuration
+
+    par Entraînement local
+        client0 -> learning : load_train_data(client_id)
+        learning --> client0 : DataLoader local
+        client0 -> learning : train(model, DataLoader)
+        learning ..> privacy : clipping / bruit si activé
+        learning --> client0 : modèle local + métriques
+    and
+        clientn -> learning : load_train_data(client_id)
+        learning --> clientn : DataLoader local
+        clientn -> learning : train(model, DataLoader)
+        learning ..> privacy : clipping / bruit si activé
+        learning --> clientn : modèle local + métriques
+    end
+
+    client0 --> strategy : paramètres locaux + métriques
+    clientn --> strategy : paramètres locaux + métriques
+    strategy -> server : agrégation globale
+
+    opt Évaluation fédérée
+        strategy -> client0 : modèle global
+        client0 -> learning : evaluate(model, test_data)
+        learning --> client0 : loss + accuracy
+        client0 --> strategy : métriques d'évaluation
+    end
+
+    server -> learning : load_test_data()
+    learning --> server : test global local au serveur
+    server -> learning : evaluate(global_model, test_data)
+    learning --> server : global loss + accuracy
+
+    server -> monitoring : report_round(metrics, communications)
+    monitoring -> storage : écrire checkpoint / CSV / JSON
+    monitoring -> publisher : publier RoundMetrics
+end
+
+runner -> storage : produire summary.csv
+
+note over client0,clientn
+Les données d'entraînement restent locales.
+Flower transporte les paramètres et les résultats,
+pas les données brutes.
+end note
+
+@enduml

@@ -27,6 +27,11 @@ __pycache__/
 .mypy_cache/
 .ipynb_checkpoints/
 
+# Rapports de couverture des tests.
+.coverage
+.coverage.*
+htmlcov/
+
 # ==========================================
 # Fichiers de compilation et distribution
 # ==========================================

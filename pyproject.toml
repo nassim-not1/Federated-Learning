@@ -16,6 +16,13 @@ dependencies = [
     "numpy==2.4.6"
 ]
 
+# Dépendances nécessaires uniquement au développement.
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov"
+]
+
 # Package Python contenant notre code.
 [tool.hatch.build.targets.wheel]
 packages = ["d4"]
@@ -171,3 +178,15 @@ export-metrics = true
 # Un chemin relatif sera résolu depuis le dossier
 # personnel de l'utilisateur, comme pour les checkpoints.
 results-dir = "d4-results"
+
+# Configuration des tests automatisés.
+[tool.pytest.ini_options]
+
+# Rechercher les tests uniquement dans ce dossier.
+testpaths = ["tests"]
+
+# Convention de nommage des fichiers de test.
+python_files = ["test_*.py"]
+
+# Afficher les informations sur les tests non réussis.
+addopts = "-ra"

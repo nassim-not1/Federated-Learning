@@ -1,0 +1,79 @@
+@startuml d4-components
+title D4 - Diagramme de composants
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+component "Configuration\npyproject.toml / Settings / Validation" as configuration
+component "Orchestrateur des expériences\nScenarios / Runner / Comparison" as experiments
+
+package "Apprentissage fédéré" as federated {
+    component "ServerApp" as server
+    component "ClientApp" as client
+    component "StrategyFactory\nFedAvg / FedProx / Dropout" as strategy
+}
+
+package "Machine learning" as machine_learning {
+    interface "LearningBackend" as learning_backend
+    component "Data" as data
+    component "Model" as model
+    component "Training" as training
+    component "Evaluation" as evaluation
+}
+
+package "Confidentialité" as privacy {
+    component "Opacus adapter\nClipping / Noise / Accountant" as opacus
+}
+
+package "Monitoring" as monitoring {
+    component "CommunicationMonitor" as communication_monitor
+    component "Metrics collector" as metrics_collector
+    component "CSV / JSON exporter" as exporter
+}
+
+package "Persistance" as storage {
+    component "Checkpoint manager" as checkpoint
+    component "Path manager" as paths
+}
+
+package "Intégration IoT" as integration {
+    interface "MetricsPublisher" as metrics_publisher
+    component "MQTT Publisher" as mqtt
+}
+
+component "Flower runtime" as flower
+
+configuration --> server : configuration validée
+configuration --> client : configuration validée
+experiments --> configuration : scénarios
+experiments --> server : lancer une campagne
+
+server --> strategy : créer la stratégie
+strategy --> flower : stratégies Flower
+flower --> client : messages de round
+client --> learning_backend : utiliser le backend
+learning_backend --> data
+learning_backend --> model
+learning_backend --> training
+learning_backend --> evaluation
+training ..> opacus : si privacy-enabled
+
+server --> communication_monitor : mesurer les échanges
+communication_monitor --> metrics_collector : mesures du round
+metrics_collector --> exporter : métriques structurées
+metrics_collector --> checkpoint : modèle global
+exporter --> storage : CSV / JSON
+exporter --> metrics_publisher : événement de round
+metrics_publisher <|.. mqtt
+mqtt --> metrics_publisher : implémentation MQTT
+
+note right of learning_backend
+Le backend ne dépend pas de MQTT.
+end note
+
+note right of metrics_publisher
+Le publisher ne connaît pas
+FedAvg ni FedProx.
+end note
+
+@enduml

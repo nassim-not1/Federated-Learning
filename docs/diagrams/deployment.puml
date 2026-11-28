@@ -1,0 +1,77 @@
+@startuml d4-deployment
+title D4 - Diagramme de déploiement cible
+
+skinparam shadowing false
+
+node "Environnement Docker cible" as docker {
+    node "SuperLink" as superlink {
+        component "Flower SuperLink" as flower_superlink
+    }
+
+    node "Runtime serveur" as server_runtime {
+        component "ServerApp" as server_app
+        component "FedAvg / FedProx" as strategies
+        artifact "Modèles globaux" as global_models
+        artifact "Résultats CSV / JSON" as results
+    }
+
+    node "SuperNode 0" as node0 {
+        component "ClientApp" as client0
+        artifact "Partition 0" as partition0
+    }
+
+    node "SuperNode 1" as node1 {
+        component "ClientApp" as client1
+        artifact "Partition 1" as partition1
+    }
+
+    node "SuperNode 9" as node9 {
+        component "ClientApp" as client9
+        artifact "Partition 9" as partition9
+    }
+
+    artifact "SuperNodes 2..8\n(non représentés)" as other_nodes
+    folder "Volumes persistants" as volumes
+}
+
+node "Supervision IoT" as iot {
+    component "MQTT Publisher" as publisher
+    component "Mosquitto" as mosquitto
+    component "Node-RED" as nodered
+    database "InfluxDB" as influxdb
+    component "Grafana" as grafana
+}
+
+flower_superlink <--> server_runtime : Flower
+flower_superlink <--> node0 : Flower
+flower_superlink <--> node1 : Flower
+flower_superlink <--> node9 : Flower
+flower_superlink <--> other_nodes : Flower
+
+server_app --> strategies
+client0 --> partition0 : données locales
+client1 --> partition1 : données locales
+client9 --> partition9 : données locales
+server_runtime --> global_models : sauvegarder
+server_runtime --> results : exporter
+server_runtime --> volumes : persister
+
+server_runtime --> publisher : métriques de round
+publisher --> mosquitto : topic d4/federated/metrics
+mosquitto --> nodered
+nodered --> influxdb
+influxdb --> grafana
+influxdb --> volumes : persister
+
+note right of other_nodes
+Trois SuperNodes sont représentés
+sur les dix prévus.
+end note
+
+note bottom of server_runtime
+Flower orchestre les échanges fédérés.
+MQTT transporte uniquement les métriques
+vers la supervision IoT.
+end note
+
+@enduml
