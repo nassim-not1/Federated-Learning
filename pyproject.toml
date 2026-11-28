@@ -19,8 +19,9 @@ dependencies = [
 # Dépendances nécessaires uniquement au développement.
 [project.optional-dependencies]
 dev = [
-    "pytest",
-    "pytest-cov"
+    "pytest==8.3.5",
+    "pytest-cov==6.2.1",
+    "ruff==0.14.7"
 ]
 
 # Package Python contenant notre code.
@@ -178,6 +179,32 @@ export-metrics = true
 # Un chemin relatif sera résolu depuis le dossier
 # personnel de l'utilisateur, comme pour les checkpoints.
 results-dir = "d4-results"
+
+# Backend réel, explicite et versionnable du ML.
+learning-backend = "synthetic"
+
+# Paramètres historiques de l'évaluation locale des clients.
+local-test-num-samples = 100
+local-test-seed = 42
+local-test-batch-size = 32
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.uv]
+package = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 # Configuration des tests automatisés.
 [tool.pytest.ini_options]

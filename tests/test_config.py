@@ -14,13 +14,10 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 def config():
     """Charge une configuration indépendante pour chaque test."""
 
-    return load_project_config(
-        PROJECT_DIR / "pyproject.toml"
-    )
+    return load_project_config(PROJECT_DIR / "pyproject.toml")
 
 
 def test_valid_configuration(config):
-
     settings = Settings.from_config(config)
 
     assert settings.strategy == config["strategy"]
@@ -29,13 +26,11 @@ def test_valid_configuration(config):
 
 
 def test_load_project_config_reads_flower_defaults(config):
-
     assert config["local-epochs"] == 5
     assert config["results-dir"] == "d4-results"
 
 
 def test_invalid_strategy(config):
-
     config["strategy"] = "fedsgd"
 
     with pytest.raises(ValueError, match="strategy"):
@@ -43,7 +38,6 @@ def test_invalid_strategy(config):
 
 
 def test_invalid_num_server_rounds(config):
-
     config["num-server-rounds"] = 0
 
     with pytest.raises(ValueError, match="num-server-rounds"):
@@ -51,7 +45,6 @@ def test_invalid_num_server_rounds(config):
 
 
 def test_invalid_learning_rate(config):
-
     config["learning-rate"] = 0
 
     with pytest.raises(ValueError, match="learning-rate"):
@@ -59,7 +52,6 @@ def test_invalid_learning_rate(config):
 
 
 def test_invalid_data_configuration(config):
-
     config["non-iid-ratio"] = 0.4
 
     with pytest.raises(ValueError, match="non-iid-ratio"):
@@ -67,7 +59,6 @@ def test_invalid_data_configuration(config):
 
 
 def test_invalid_train_fraction(config):
-
     config["fraction-train"] = 1.1
 
     with pytest.raises(ValueError, match="fraction-train"):
@@ -84,7 +75,6 @@ def test_zero_train_fraction(config):
 
 
 def test_invalid_evaluate_fraction(config):
-
     config["fraction-evaluate"] = -0.1
 
     with pytest.raises(ValueError, match="fraction-evaluate"):
@@ -92,7 +82,6 @@ def test_invalid_evaluate_fraction(config):
 
 
 def test_invalid_dropout_client(config):
-
     config["simulate-dropout"] = True
     config["dropout-client"] = -1
 
@@ -101,7 +90,6 @@ def test_invalid_dropout_client(config):
 
 
 def test_invalid_dropout_round(config):
-
     config["simulate-dropout"] = True
     config["dropout-round"] = config["num-server-rounds"] + 1
 
@@ -110,7 +98,6 @@ def test_invalid_dropout_round(config):
 
 
 def test_empty_checkpoint_dir_when_enabled(config):
-
     config["checkpoint-dir"] = "   "
 
     with pytest.raises(ValueError, match="checkpoint-dir"):
@@ -118,7 +105,6 @@ def test_empty_checkpoint_dir_when_enabled(config):
 
 
 def test_empty_results_dir_when_export_enabled(config):
-
     config["results-dir"] = ""
 
     with pytest.raises(ValueError, match="results-dir"):

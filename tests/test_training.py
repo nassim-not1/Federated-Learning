@@ -14,10 +14,12 @@ def create_test_model():
 
 
 def create_test_loader():
-    X = torch.tensor([
-        [1.0, 0.0],
-        [-1.0, 0.0],
-    ])
+    X = torch.tensor(
+        [
+            [1.0, 0.0],
+            [-1.0, 0.0],
+        ]
+    )
     y = torch.tensor([1, 0])
     return DataLoader(
         TensorDataset(X, y),

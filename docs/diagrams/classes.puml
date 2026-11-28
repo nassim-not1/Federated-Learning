@@ -1,112 +1,102 @@
 @startuml d4-classes
-title D4 - Diagramme de classes et contrats
+title D4 - Contrats et classes implémentés
 
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 
-package "Contrats proposés" {
-    class Settings <<dataclass>> {
-        +strategy: str
-        +num_rounds: int
-        +learning_rate: float
-        +local_epochs: int
-        +non_iid: bool
-        +monitoring: bool
-        +from_config()
-        +validate()
-    }
-
-    class RoundMetrics <<dataclass>> {
-        +run_id: str
-        +round: int
-        +global_accuracy
-        +global_loss
-        +total_bytes
-        +failed_clients
-        +to_dict()
-    }
-
-    interface LearningBackend {
-        +create_model()
-        +load_train_data()
-        +load_test_data()
-        +train()
-        +evaluate()
-    }
-
-    interface MetricsPublisher {
-        +connect()
-        +publish(metrics)
-        +close()
-    }
+class Settings <<dataclass>> {
+  +strategy: str
+  +num_server_rounds: int
+  +learning_backend: str
+  +fraction_train: float
+  +fraction_evaluate: float
+  +from_config(config)
+  +to_train_config()
+  +to_evaluate_config()
 }
 
-package "Composants actuels ou conservés" {
-    class Net {
-        +forward(x)
-    }
-
-    class CommunicationMonitor {
-        +count_model_bytes(messages)
-        +configure_train(...)
-        +aggregate_train(...)
-        +configure_evaluate(...)
-        +aggregate_evaluate(...)
-        +report_round(...)
-    }
-
-    class MonitoredFedAvg
-    class MonitoredFedProx
+class ClientTrainSettings <<dataclass>> {
+  +server_round: int
+  +learning_backend: str
+  +from_config(config)
 }
 
-package "Modules fonctionnels" {
-    class "data.py" as DataModule <<module>> {
-        +load_data(...)
-    }
+class ClientEvaluateSettings <<dataclass>> {
+  +num_samples: int = 100
+  +seed: int = 42
+  +batch_size: int = 32
+  +from_config(config)
+}
 
-    class "training.py" as TrainingModule <<module>> {
-        +train(...)
-    }
+interface LearningBackend {
+  +name: str
+  +create_model(seed)
+  +load_data(partition_id, ...)
+  +load_state_dict(model, state)
+}
 
-    class "evaluation.py" as EvaluationModule <<module>> {
-        +evaluate(...)
-    }
+class SyntheticBackend {
+  +name = "synthetic"
+  +create_model(seed)
+  +load_data(partition_id, ...)
+  +load_state_dict(model, state)
+}
 
-    class "checkpoint.py" as CheckpointModule <<module>> {
-        +save_global_model(...)
-        +load_global_model(...)
-    }
+class RoundMetrics <<dataclass>> {
+  +run_id: str
+  +strategy: str
+  +non_iid: bool
+  +round: int
+  +values: Mapping
+  +to_row()
+}
 
-    class "exporter.py" as ExporterModule <<module>> {
-        +collect_metrics(...)
-        +export_metrics(...)
-    }
+class CommunicationMonitor <<mixin>> {
+  +count_model_bytes(messages)
+  +configure_train(...)
+  +aggregate_train(...)
+  +configure_evaluate(...)
+  +aggregate_evaluate(...)
+  +report_round(...)
+}
+
+class MonitoredFedAvg
+class MonitoredFedProx
+class "Atomic storage functions" as AtomicStorage <<module>> {
+  +atomic_write(path, writer)
+  +resolve_user_path(path)
+}
+
+class "Checkpoint functions" as Checkpoint <<module>> {
+  +save_global_model(...)
+  +load_global_model(...)
+}
+
+class "Metrics functions" as Metrics <<module>> {
+  +collect_metrics(...)
+  +export_metrics(...)
+  +load_metrics_json(...)
 }
 
 class "Flower::FedAvg" as FedAvg <<external>>
 class "Flower::FedProx" as FedProx <<external>>
 
+LearningBackend <|.. SyntheticBackend
 CommunicationMonitor <|-- MonitoredFedAvg
 CommunicationMonitor <|-- MonitoredFedProx
 FedAvg <|-- MonitoredFedAvg
 FedProx <|-- MonitoredFedProx
+Settings ..> ClientTrainSettings : paramètres du round
+Settings ..> ClientEvaluateSettings : paramètres du test
+CommunicationMonitor ..> Metrics : diagnostics réseau
+Metrics ..> RoundMetrics : sérialise
+Checkpoint ..> AtomicStorage : écrit
+Metrics ..> AtomicStorage : écrit
 
-LearningBackend ..> Net : crée
-LearningBackend ..> DataModule : charge
-LearningBackend ..> TrainingModule : entraîne
-LearningBackend ..> EvaluationModule : évalue
-CommunicationMonitor --> RoundMetrics : alimente
-ExporterModule ..> RoundMetrics : sérialise
-CheckpointModule ..> Net : sauvegarde / restaure
-Settings ..> RoundMetrics : configuration du run
-
-note top of Settings
-Proposé en R03,
-pas encore implémenté.
-end note
-
-note top of MetricsPublisher
-Contrat futur pour MQTT.
+note right of LearningBackend
+SyntheticBackend est le seul
+backend livré actuellement.
+Un adaptateur HAR reste futur.
 end note
 
 @enduml

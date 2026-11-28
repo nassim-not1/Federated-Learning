@@ -1,66 +1,61 @@
 @startuml d4-sequence
-title D4 - Séquence d'un round fédéré
+title D4 - Round Flower, mesure et sauvegarde
 
 autonumber
 
-actor "Experiment runner" as runner
-participant "ServerApp" as server
-participant "Flower strategy\nFedAvg / FedProx" as strategy
-participant "ClientApp 0" as client0
-participant "ClientApp 1..N" as clientn
-participant "LearningBackend" as learning
-participant "Privacy adapter\n(Opacus futur)" as privacy
-participant "Monitoring" as monitoring
-participant "Storage" as storage
-participant "MetricsPublisher\n(MQTT futur)" as publisher
+actor "run_experiments.py" as runner
+participant "Flower ServerApp" as server
+participant "Strategy FedAvg/FedProx" as strategy
+participant "ClientApp partition i" as client
+participant "LearningBackend" as backend
+participant "CommunicationMonitor" as monitor
+participant "Metrics exporter" as exporter
+participant "Checkpoint storage" as storage
 
-loop Pour chaque round fédéré
-    runner -> server : démarrer / poursuivre le run
-    server -> strategy : configure_train(round, global_model)
-    strategy -> client0 : modèle global + configuration
-    strategy -> clientn : modèle global + configuration
+runner -> server : soumet config + run-id
+server -> exporter : statut running
 
-    par Entraînement local
-        client0 -> learning : load_train_data(client_id)
-        learning --> client0 : DataLoader local
-        client0 -> learning : train(model, DataLoader)
-        learning ..> privacy : clipping / bruit si activé
-        learning --> client0 : modèle local + métriques
-    and
-        clientn -> learning : load_train_data(client_id)
-        learning --> clientn : DataLoader local
-        clientn -> learning : train(model, DataLoader)
-        learning ..> privacy : clipping / bruit si activé
-        learning --> clientn : modèle local + métriques
-    end
+loop round 1..N
+  server -> strategy : configure_train(arrays, config)
+  strategy -> client : ArrayRecord + ConfigRecord
+  client -> client : valide records + partition-id
+  client -> backend : crée modèle et DataLoader local
+  backend --> client : modèle + données locales
+  client -> client : entraîne et calcule métriques
+  client --> strategy : poids + métriques ou Message Error
+  strategy -> monitor : aggregate_train(replies)
+  monitor -> strategy : résultats Flower natifs + état d'agrégation
 
-    client0 --> strategy : paramètres locaux + métriques
-    clientn --> strategy : paramètres locaux + métriques
-    strategy -> server : agrégation globale
+  opt évaluation Flower activée
+    strategy -> client : ArrayRecord + config d'évaluation
+    client -> backend : évalue données de test locales
+    client --> strategy : MetricRecord ou Message Error
+  end
 
-    opt Évaluation fédérée
-        strategy -> client0 : modèle global
-        client0 -> learning : evaluate(model, test_data)
-        learning --> client0 : loss + accuracy
-        client0 --> strategy : métriques d'évaluation
-    end
-
-    server -> learning : load_test_data()
-    learning --> server : test global local au serveur
-    server -> learning : evaluate(global_model, test_data)
-    learning --> server : global loss + accuracy
-
-    server -> monitoring : report_round(metrics, communications)
-    monitoring -> storage : écrire checkpoint / CSV / JSON
-    monitoring -> publisher : publier RoundMetrics
+  strategy -> server : résultat du round
+  server -> monitor : callback après le round
+  monitor -> exporter : réponses, erreurs, poids agrégés, octets logiques
+  exporter -> exporter : écrit CSV 23 colonnes + JSON versionné
+  note right of exporter
+    Chaque fichier est atomique séparément.
+    Aucun trafic MQTT n'est envoyé.
+  end note
 end
 
-runner -> storage : produire summary.csv
+alt au moins une agrégation réussie
+  server -> storage : écrit checkpoint versionné
+else aucune agrégation réussie
+  server -> storage : aucun checkpoint
+end
+server -> exporter : statut final + rounds agrégés
+exporter --> runner : metrics.json
+runner -> runner : vérifie clients, partition en défaut, rounds
+runner -> runner : met à jour manifeste et résumé
 
-note over client0,clientn
-Les données d'entraînement restent locales.
-Flower transporte les paramètres et les résultats,
-pas les données brutes.
+note over client,backend
+Les données de la partition restent
+dans le processus client.
+Le backend actuel est synthétique.
 end note
 
 @enduml

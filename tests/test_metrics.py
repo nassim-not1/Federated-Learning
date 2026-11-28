@@ -2,7 +2,7 @@ import csv
 import json
 from types import SimpleNamespace
 
-from d4.metrics import collect_metrics, export_metrics
+from d4.metrics import CSV_FIELDS, collect_metrics, export_metrics, load_metrics_json
 
 
 def create_fake_result():
@@ -93,5 +93,31 @@ def test_export_metrics_writes_csv_and_json(tmp_path):
     with json_path.open(encoding="utf-8") as file:
         payload = json.load(file)
     assert payload["run-id"] == "123"
+    assert payload["schema-version"] == "1.0"
+    assert payload["status"] == "completed"
     assert payload["checkpoint-path"].endswith("global_fedavg_123.pth")
     assert len(payload["rounds"]) == 2
+    assert len(CSV_FIELDS) == 23
+    assert len(rows[0]) == 23
+    assert load_metrics_json(json_path) == payload
+
+
+def test_metrics_reader_accepts_unversioned_export_and_rejects_future_version(tmp_path):
+    path = tmp_path / "legacy.json"
+    path.write_text('{"rounds": []}', encoding="utf-8")
+    assert load_metrics_json(path)["rounds"] == []
+
+    path.write_text('{"schema-version":"99.0","rounds":[]}', encoding="utf-8")
+    import pytest
+
+    with pytest.raises(ValueError, match="Version d'export"):
+        load_metrics_json(path)
+
+
+def test_metrics_reader_rejects_nonstandard_json_number(tmp_path):
+    path = tmp_path / "invalid.json"
+    path.write_text('{"rounds": [], "metric": NaN}', encoding="utf-8")
+    import pytest
+
+    with pytest.raises(ValueError, match="non standard"):
+        load_metrics_json(path)

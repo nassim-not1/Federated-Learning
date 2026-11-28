@@ -2,7 +2,7 @@
 
 from flwr.serverapp.strategy import FedAvg, FedProx
 
-from d4.communication import MonitoredFedAvg, MonitoredFedProx
+from d4.monitoring.communication import MonitoredFedAvg, MonitoredFedProx
 from d4.config import Settings
 
 

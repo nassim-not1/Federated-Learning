@@ -32,3 +32,24 @@ def test_save_and_load_model(tmp_path):
 
     assert checkpoint["run_id"] == 123
     assert checkpoint["config"] == config
+    assert checkpoint["format_version"] == 1
+    assert checkpoint["backend"] == "synthetic"
+
+
+def test_loads_legacy_checkpoint_as_synthetic(tmp_path):
+    source = Net()
+    filepath = tmp_path / "legacy.pth"
+    torch.save(
+        {
+            "model_state_dict": source.state_dict(),
+            "config": {"strategy": "fedavg"},
+            "run_id": 7,
+        },
+        filepath,
+    )
+
+    restored, checkpoint = load_global_model(Net(), filepath)
+
+    assert checkpoint["backend"] == "synthetic"
+    assert checkpoint["format_version"] == 0
+    assert all(torch.equal(a, b) for a, b in zip(source.parameters(), restored.parameters()))

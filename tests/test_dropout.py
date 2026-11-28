@@ -20,12 +20,14 @@ def test_should_dropout(
     server_round,
     expected,
 ):
-    client_config.update({
-        "simulate-dropout": enabled,
-        "dropout-client": 1,
-        "dropout-round": 2,
-        "server-round": server_round,
-    })
+    client_config.update(
+        {
+            "simulate-dropout": enabled,
+            "dropout-client": 1,
+            "dropout-round": 2,
+            "server-round": server_round,
+        }
+    )
     settings = ClientTrainSettings.from_config(client_config)
 
     assert should_dropout(client_id, settings) is expected

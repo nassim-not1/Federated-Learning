@@ -1,77 +1,69 @@
 @startuml d4-deployment
-title D4 - Diagramme de déploiement cible
+title D4 - Déploiement local documenté et extensions futures
 
 skinparam shadowing false
 
-node "Environnement Docker cible" as docker {
-    node "SuperLink" as superlink {
-        component "Flower SuperLink" as flower_superlink
-    }
-
-    node "Runtime serveur" as server_runtime {
-        component "ServerApp" as server_app
-        component "FedAvg / FedProx" as strategies
-        artifact "Modèles globaux" as global_models
-        artifact "Résultats CSV / JSON" as results
-    }
-
-    node "SuperNode 0" as node0 {
-        component "ClientApp" as client0
-        artifact "Partition 0" as partition0
-    }
-
-    node "SuperNode 1" as node1 {
-        component "ClientApp" as client1
-        artifact "Partition 1" as partition1
-    }
-
-    node "SuperNode 9" as node9 {
-        component "ClientApp" as client9
-        artifact "Partition 9" as partition9
-    }
-
-    artifact "SuperNodes 2..8\n(non représentés)" as other_nodes
-    folder "Volumes persistants" as volumes
+node "Machine de développement" as local {
+  node "Flower SuperLink" as superlink {
+    component "SuperLink" as flower_superlink
+  }
+  node "Runtime serveur" as server_runtime {
+    component "ServerApp + FedAvg/FedProx" as server_app
+    component "Monitoring et export" as monitoring
+    artifact "Checkpoint .pth" as checkpoint
+    artifact "metrics.csv / metrics.json" as metrics
+  }
+  node "SuperNode 0" as node0 {
+    component "ClientApp" as client0
+    artifact "partition-id=0" as partition0
+    artifact "Données synthétiques locales" as data0
+  }
+  node "SuperNode 1" as node1 {
+    component "ClientApp" as client1
+    artifact "partition-id=1" as partition1
+    artifact "Données synthétiques locales" as data1
+  }
+  component "run_experiments.py" as runner
+  artifact "manifest.json + tentatives" as manifest
 }
 
-node "Supervision IoT" as iot {
-    component "MQTT Publisher" as publisher
-    component "Mosquitto" as mosquitto
-    component "Node-RED" as nodered
-    database "InfluxDB" as influxdb
-    component "Grafana" as grafana
+package "Extensions non déployées" as future {
+  node "SuperNodes supplémentaires" as more_nodes
+  component "UCI HAR backend" as har
+  component "Opacus" as privacy
+  component "MQTT / Node-RED / InfluxDB / Grafana" as iot
+  node "Docker" as docker
 }
 
-flower_superlink <--> server_runtime : Flower
-flower_superlink <--> node0 : Flower
-flower_superlink <--> node1 : Flower
-flower_superlink <--> node9 : Flower
-flower_superlink <--> other_nodes : Flower
+flower_superlink <--> server_runtime : API Flower
+flower_superlink <--> node0 : API Flower
+flower_superlink <--> node1 : API Flower
+client0 --> partition0
+client0 --> data0
+client1 --> partition1
+client1 --> data1
+server_runtime --> checkpoint : écriture atomique
+server_runtime --> metrics : exports atomiques
+runner --> flower_superlink : lance / observe
+runner --> manifest : statuts et reprise
 
-server_app --> strategies
-client0 --> partition0 : données locales
-client1 --> partition1 : données locales
-client9 --> partition9 : données locales
-server_runtime --> global_models : sauvegarder
-server_runtime --> results : exporter
-server_runtime --> volumes : persister
+more_nodes ..> flower_superlink : extension
+har ..> client0 : futur backend
+privacy ..> client0 : futur mécanisme
+iot ..> monitoring : futur export externe
+docker ..> server_runtime : déploiement à concevoir
 
-server_runtime --> publisher : métriques de round
-publisher --> mosquitto : topic d4/federated/metrics
-mosquitto --> nodered
-nodered --> influxdb
-influxdb --> grafana
-influxdb --> volumes : persister
-
-note right of other_nodes
-Trois SuperNodes sont représentés
-sur les dix prévus.
+note bottom of local
+Le scénario documenté utilise deux SuperNodes locaux.
+Un nombre configuré dans le runner ne crée pas
+à lui seul des SuperNodes supplémentaires.
 end note
 
-note bottom of server_runtime
-Flower orchestre les échanges fédérés.
-MQTT transporte uniquement les métriques
-vers la supervision IoT.
+note right of future
+Les extensions en pointillés
+ne sont pas implémentées.
+Une campagne simulée ne prouve
+pas un déploiement réel à dix clients.
 end note
 
 @enduml

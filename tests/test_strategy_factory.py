@@ -27,9 +27,7 @@ def test_create_strategy(strategy, monitoring, expected_class):
     """Vérifie les quatre combinaisons de stratégies."""
 
     # Charger la configuration de référence.
-    config = load_project_config(
-        PROJECT_DIR / "pyproject.toml"
-    )
+    config = load_project_config(PROJECT_DIR / "pyproject.toml")
 
     # Appliquer les paramètres du scénario testé.
     config["strategy"] = strategy

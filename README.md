@@ -28,19 +28,17 @@ L'objectif est d'entraîner un modèle global à partir de plusieurs clients dis
 
 ## Architecture actuelle
 
-| Fichier | Responsabilité |
+| Package ou fichier | Responsabilité |
 |---|---|
-| d4/server_app.py | Orchestration du serveur Flower |
-| d4/client_app.py | Gestion des clients Flower |
-| d4/data.py | Génération des données artificielles |
-| d4/model.py | Architecture du modèle PyTorch |
-| d4/train.py | Entraînement et évaluation |
-| d4/communication.py | Monitoring des communications |
-| d4/metrics.py | Collecte et export des métriques |
-| d4/checkpoint.py | Persistance du modèle global |
-| run_experiments.py | Automatisation des expériences |
-| test_checkpoint.py | Vérification manuelle du modèle sauvegardé |
-| pyproject.toml | Configuration et dépendances |
+| `d4/server_app.py`, `d4/client_app.py` | Points d'entrée Flower et validation des messages clients |
+| `d4/config/` | Paramètres typés, configuration effective et règles communes |
+| `d4/federated/` | Orchestration serveur/client, stratégie et simulation de défaillance |
+| `d4/learning/` | Contrat de backend, backend synthétique, modèle, données, entraînement et évaluation |
+| `d4/monitoring/` | Mesures Flower, modèle commun de round, exports CSV/JSON |
+| `d4/storage/` | Résolution des chemins et écritures atomiques des checkpoints |
+| `run_experiments.py` | Campagnes paramétrées, manifeste et reprise des essais incomplets |
+| `d4/data.py`, `d4/model.py`, `d4/train.py`, `d4/metrics.py`, etc. | Anciens chemins d'import conservés comme façades compatibles |
+| `pyproject.toml`, `uv.lock` | Configuration et versions verrouillées, dont PyTorch CPU |
 
 ## Installation
 
@@ -61,10 +59,13 @@ py -3.11 -m venv .venv
 Installer les dépendances :
 
 ```
-python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-python -m pip install -r requirements.txt
-python -m pip check
+python -m pip install uv==0.13.10
+uv sync --locked --extra dev
+uv pip check
 ```
+
+`uv.lock` est le verrou résolu utilisé par la CI. PyTorch provient de l'index
+CPU officiel, et le verrou ne contient pas les dépendances CUDA.
 
 ## Configuration de Flower
 
@@ -119,8 +120,24 @@ python run_experiments.py --quick --rounds 2
 Campagne complète :
 
 ```
-python run_experiments.py --rounds 3
+python run_experiments.py --clients 2 --rounds 3
 ```
+
+Le délai de processus est distinct du délai d'un round Flower :
+
+```
+python run_experiments.py --clients 2 --rounds 3 --process-timeout 3600
+```
+
+Chaque campagne crée un `manifest.json`. Pour reprendre les scénarios en échec
+ou en attente sans relancer ceux déjà terminés :
+
+```
+python run_experiments.py --resume "C:\\Users\\<nom>\\d4-results\\campaign_<id>"
+```
+
+Le nombre demandé est contrôlé dans les exports de chaque round. Le `dropout-client`
+désigne un `partition-id` Flower, et non l'identifiant réseau du SuperNode.
 
 ## Stockage des résultats
 
@@ -139,19 +156,19 @@ Les fichiers générés ne sont pas versionnés dans Git.
 | Mohammed | Dataset UCI HAR, partitionnement et modèle Machine Learning |
 | Ayoub | Docker, MQTT, Node-RED, InfluxDB et Grafana |
 
-## Perspectives
+## Non implémenté dans ce prototype
 
-- Refactoring de l'architecture.
-- Tests automatisés de non-régression.
-- Intégration du dataset UCI HAR.
-- Confidentialité différentielle avec Opacus.
-- Suivi du budget de confidentialité epsilon et delta.
-- Validation avec dix clients.
-- Publication des métriques via MQTT.
-- Intégration de l'infrastructure Docker.
+- Intégration du dataset UCI HAR et de son partitionnement réel.
+- Confidentialité différentielle avec Opacus et comptabilité epsilon/delta.
+- Publication des métriques via MQTT et supervision Docker.
+- Validation sur dix clients réels ou sur une infrastructure distribuée dédiée.
 
 ## État du projet
 
 Prototype expérimental en cours de restructuration.
 
-La version actuelle utilise des données artificielles. Elle n'est pas destinée à une utilisation clinique ou à un déploiement en production.
+Le backend actuellement disponible utilise quatre caractéristiques et deux
+classes synthétiques. Il ne charge pas UCI HAR et n'est pas destiné à une
+utilisation clinique ou à un déploiement en production. Les octets exportés
+mesurent les `ArrayRecord` logiques Flower et n'estiment pas tout le trafic
+réseau.

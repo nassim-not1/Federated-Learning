@@ -15,11 +15,13 @@ def client_config():
     config = load_project_config(PROJECT_DIR / "pyproject.toml")
     settings = Settings.from_config(config)
     client_config = settings.to_train_config()
-    client_config.update({
-        "server-round": 1,
-        "num-samples": 16,
-        "batch-size": 8,
-        "local-epochs": 2,
-        "simulate-dropout": False,
-    })
+    client_config.update(
+        {
+            "server-round": 1,
+            "num-samples": 16,
+            "batch-size": 8,
+            "local-epochs": 2,
+            "simulate-dropout": False,
+        }
+    )
     return client_config

@@ -26,6 +26,12 @@ class ClientTrainSettings:
     simulate_dropout: bool
     dropout_client: int
     dropout_round: int
+    learning_backend: str = "synthetic"
+
+    def __post_init__(self) -> None:
+        """Empêche de contourner la validation via le constructeur public."""
+
+        validate_client_settings(self)
 
     @classmethod
     def from_config(
@@ -47,6 +53,6 @@ class ClientTrainSettings:
             simulate_dropout=config.get("simulate-dropout", False),
             dropout_client=config.get("dropout-client", 1),
             dropout_round=config.get("dropout-round", 2),
+            learning_backend=config.get("learning-backend", "synthetic"),
         )
-        validate_client_settings(settings)
         return settings

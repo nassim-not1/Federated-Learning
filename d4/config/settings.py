@@ -1,7 +1,7 @@
 """Configuration typée et chargement de la configuration du projet."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 import tomllib
 
@@ -51,6 +51,16 @@ class Settings:
     export_metrics: bool
     results_dir: str
 
+    learning_backend: str = "synthetic"
+    local_test_num_samples: int = 100
+    local_test_seed: int = 42
+    local_test_batch_size: int = 32
+
+    def __post_init__(self) -> None:
+        """Valide aussi les instances créées directement par les appelants."""
+
+        validate_settings(self)
+
     @classmethod
     def from_config(cls, config: Mapping[str, object]) -> "Settings":
         """Construit et valide Settings depuis une configuration Flower/TOML."""
@@ -58,17 +68,22 @@ class Settings:
         values = {}
         for field in fields(cls):
             hyphenated_name = field.name.replace("_", "-")
-            if hyphenated_name in config:
+            if hyphenated_name in config and field.name in config:
+                if config[hyphenated_name] != config[field.name]:
+                    raise ValueError(
+                        f"Valeurs contradictoires pour {hyphenated_name} et son alias {field.name}."
+                    )
+                values[field.name] = config[hyphenated_name]
+            elif hyphenated_name in config:
                 values[field.name] = config[hyphenated_name]
             elif field.name in config:
                 values[field.name] = config[field.name]
+            elif field.default is not MISSING:
+                values[field.name] = field.default
             else:
-                raise KeyError(
-                    f"Paramètre de configuration manquant : {hyphenated_name}"
-                )
+                raise KeyError(f"Paramètre de configuration manquant : {hyphenated_name}")
 
         settings = cls(**values)
-        validate_settings(settings)
         return settings
 
     def to_train_config(self) -> dict[str, object]:
@@ -85,6 +100,17 @@ class Settings:
             "simulate-dropout": self.simulate_dropout,
             "dropout-client": self.dropout_client,
             "dropout-round": self.dropout_round,
+            "learning-backend": self.learning_backend,
+        }
+
+    def to_evaluate_config(self) -> dict[str, object]:
+        """Configuration explicite de l'évaluation locale Flower."""
+
+        return {
+            "learning-backend": self.learning_backend,
+            "local-test-num-samples": self.local_test_num_samples,
+            "local-test-seed": self.local_test_seed,
+            "local-test-batch-size": self.local_test_batch_size,
         }
 
 
@@ -98,8 +124,6 @@ def load_project_config(path: str | Path) -> dict[str, object]:
     try:
         config = document["tool"]["flwr"]["app"]["config"]
     except KeyError as error:
-        raise ValueError(
-            "Section [tool.flwr.app.config] absente du fichier TOML."
-        ) from error
+        raise ValueError("Section [tool.flwr.app.config] absente du fichier TOML.") from error
 
     return dict(config)

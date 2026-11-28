@@ -1,91 +1,84 @@
 @startuml d4-packages
-title D4 - Diagramme de packages
+title D4 - Packages implémentés et extensions futures
 
 skinparam packageStyle rectangle
 skinparam shadowing false
 
-package "Federated-Learning" as project {
-    package "d4" as d4 {
-        artifact "server_app.py\n(point d'entrée conservé)" as server_app
-        artifact "client_app.py\n(point d'entrée conservé)" as client_app
-
-        package "config" as config {
-            artifact "settings.py" as settings
-            artifact "validation.py" as validation
-        }
-
-        package "federated" as federated {
-            artifact "server.py" as federated_server
-            artifact "client.py" as federated_client
-            artifact "strategy_factory.py" as strategy_factory
-            artifact "dropout.py" as dropout
-        }
-
-        package "learning" as learning {
-            artifact "data.py" as data
-            artifact "model.py" as model
-            artifact "training.py" as training
-            artifact "evaluation.py" as evaluation
-        }
-
-        package "monitoring" as monitoring {
-            artifact "communication.py" as communication
-            artifact "metrics.py" as metrics
-            artifact "exporter.py" as exporter
-        }
-
-        package "storage" as storage {
-            artifact "checkpoint.py" as checkpoint
-            artifact "paths.py" as paths
-        }
-
-        package "privacy" as privacy {
-            artifact "differential_privacy.py" as differential_privacy
-            artifact "accountant.py" as accountant
-        }
-
-        package "integration" as integration {
-            artifact "mqtt_publisher.py" as mqtt_publisher
-        }
-
-        package "experiments" as experiments {
-            artifact "scenarios.py" as scenarios
-            artifact "runner.py" as runner
-            artifact "comparison.py" as comparison
-        }
+package "Projet D4" as project {
+  package "d4" as d4 {
+    artifact "server_app.py" as server_app
+    artifact "client_app.py" as client_app
+    package "config" as config {
+      artifact "settings.py" as settings
+      artifact "client_settings.py" as client_settings
+      artifact "validation.py" as validation
     }
-
-    package "tests" as tests
-    package "scripts" as scripts {
-        artifact "check_model.py" as check_model
+    package "federated" as federated {
+      artifact "server.py" as server
+      artifact "client.py" as client
+      artifact "strategy_factory.py" as strategy
+      artifact "dropout.py" as dropout
     }
-    artifact "run_experiments.py" as run_experiments
+    package "learning" as learning {
+      interface "LearningBackend" as backend
+      artifact "synthetic.py" as synthetic
+      artifact "data.py / model.py" as ml_assets
+      artifact "training.py / evaluation.py" as ml_ops
+    }
+    package "monitoring" as monitoring {
+      artifact "communication.py" as communication
+      artifact "metrics.py / RoundMetrics" as metrics
+      artifact "exporter.py" as exporter
+    }
+    package "storage" as storage {
+      artifact "checkpoint.py" as checkpoint
+      artifact "paths.py / atomic.py" as paths
+    }
+    artifact "compatibility facades\ndata.py, model.py, train.py, ..." as facades
+  }
+  artifact "run_experiments.py" as runner
+  artifact "uv.lock" as lock
+  package "tests" as tests
+}
+
+package "Future, hors runtime actuel" as future {
+  artifact "UCI HAR backend" as har
+  artifact "Differential privacy" as privacy
+  artifact "MQTT publisher" as mqtt
+  artifact "Docker / IoT monitoring" as iot
 }
 
 server_app ..> config
-server_app ..> federated
+server_app ..> server
 client_app ..> config
-client_app ..> federated
-
-federated ..> learning
-federated ..> monitoring
-federated ..> storage
-federated ..> privacy
-monitoring ..> storage
-monitoring ..> integration
-experiments ..> config
-experiments ..> federated
-experiments ..> monitoring
-run_experiments ..> experiments
+client_app ..> client
+client_app ..> dropout
+server ..> config
+server ..> backend
+server ..> strategy
+server ..> monitoring
+server ..> storage
+client ..> backend
+backend ..> synthetic
+synthetic ..> ml_assets
+synthetic ..> ml_ops
+strategy ..> communication
+communication ..> metrics
+exporter ..> metrics
+exporter ..> paths
+checkpoint ..> paths
+facades ..> learning : imports compatibles
+runner ..> server_app : lance Flower
+runner ..> metrics : lit les exports
 tests ..> d4
-scripts ..> storage
+learning ..> har : futur
+ml_ops ..> privacy : futur
+monitoring ..> mqtt : futur
+mqtt ..> iot : futur
 
-note right of privacy
-Extension Opacus future.
-end note
-
-note right of integration
-Extension MQTT future.
+note right of backend
+Le backend synthétique est
+le seul backend enregistré.
 end note
 
 @enduml
