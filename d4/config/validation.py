@@ -6,6 +6,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from d4.config.settings import Settings
 
+if TYPE_CHECKING:
+    from d4.config.settings import Settings
+    from d4.config.client_settings import ClientTrainSettings
 
 def _require_int(name: str, value: object) -> None:
     """Vérifie que la valeur est un entier."""
@@ -287,3 +290,73 @@ def validate_settings(settings: "Settings") -> None:
         raise ValueError(
             "results-dir ne doit pas être vide."
         )
+
+def validate_client_settings(
+    settings: "ClientTrainSettings"
+) -> None:
+    """Valide la configuration reçue par un client."""
+
+    # Paramètres entiers strictement positifs.
+    for name, value in (
+        ("server-round", settings.server_round),
+        ("local-epochs", settings.local_epochs),
+        ("batch-size", settings.batch_size),
+        ("num-samples", settings.num_samples),
+    ):
+        _require_int(name, value)
+
+        if value <= 0:
+            raise ValueError(
+                f"{name} doit être strictement positif."
+            )
+
+    # Hyperparamètres d'entraînement.
+    _require_finite_number(
+        "learning-rate", settings.learning_rate
+    )
+
+    if settings.learning_rate <= 0:
+        raise ValueError(
+            "learning-rate doit être strictement positif."
+        )
+
+    _require_finite_number(
+        "proximal-mu", settings.proximal_mu
+    )
+
+    if settings.proximal_mu < 0:
+        raise ValueError(
+            "proximal-mu doit être positif ou nul."
+        )
+
+    # Configuration des données.
+    _require_bool("non-iid", settings.non_iid)
+    _require_int("data-seed", settings.data_seed)
+
+    _require_finite_number(
+        "non-iid-ratio", settings.non_iid_ratio
+    )
+
+    if not 0.5 <= settings.non_iid_ratio <= 1.0:
+        raise ValueError(
+            "non-iid-ratio doit être compris entre 0.5 et 1."
+        )
+
+    # Simulation des défaillances.
+    _require_bool(
+        "simulate-dropout", settings.simulate_dropout
+    )
+
+    _require_int("dropout-client", settings.dropout_client)
+    _require_int("dropout-round", settings.dropout_round)
+
+    if settings.simulate_dropout:
+        if settings.dropout_client < 0:
+            raise ValueError(
+                "dropout-client doit être positif ou nul."
+            )
+
+        if settings.dropout_round <= 0:
+            raise ValueError(
+                "dropout-round doit être strictement positif."
+            )
