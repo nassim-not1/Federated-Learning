@@ -1,0 +1,173 @@
+# Informations necessaires a la construction du package.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Informations generales sur le projet.
+[project]
+name = "d4-federated-learning"
+version = "1.0.0"
+description = "Federated Learning for IoT Healthcare"
+requires-python = ">=3.11"
+
+dependencies = [
+    "flwr==1.45.0",
+    "torch",
+    "numpy"
+]
+
+# Package Python contenant notre code.
+[tool.hatch.build.targets.wheel]
+packages = ["d4"]
+
+# Identifiant du developpeur.
+[tool.flwr.app]
+publisher = "d4-team"
+
+# Applications serveur et client.
+[tool.flwr.app.components]
+serverapp = "d4.server_app:app"
+clientapp = "d4.client_app:app"
+
+# Hyperparametres de l'apprentissage federe.
+[tool.flwr.app.config]
+
+# ==================================================
+# 1. CONFIGURATION DE L'APPRENTISSAGE FÉDÉRÉ
+# ==================================================
+
+# Algorithme utilisé : fedavg ou fedprox.
+strategy = "fedprox"
+
+# Nombre de tours d'apprentissage fédéré.
+num-server-rounds = 3
+
+# Coefficient de la pénalité FedProx.
+proximal-mu = 0.1
+
+
+# ==================================================
+# 2. CONFIGURATION DE L'ENTRAÎNEMENT LOCAL
+# ==================================================
+
+# Nombre de passages sur les données locales par round.
+local-epochs = 5
+
+# Taille du pas utilisé pour actualiser les paramètres.
+learning-rate = 0.01
+
+# Nombre d'observations traitées dans chaque batch.
+batch-size = 32
+
+
+# ==================================================
+# 3. CONFIGURATION DES DONNÉES
+# ==================================================
+
+# Nombre d'observations d'entraînement par client.
+num-samples = 200
+
+# Activer ou désactiver la distribution non-IID.
+non-iid = true
+
+# Proportion de la classe dominante en mode non-IID.
+# 0.9 signifie une répartition 90 % / 10 %.
+non-iid-ratio = 0.9
+
+
+# ==================================================
+# 4. REPRODUCTIBILITÉ
+# ==================================================
+
+# Graine utilisée pour initialiser le modèle global.
+model-seed = 42
+
+# Graine de base utilisée pour générer
+# les données locales d'entraînement.
+data-seed = 42
+
+
+# ==================================================
+# 5. PARTICIPATION DES CLIENTS
+# ==================================================
+
+# Proportion des clients sélectionnés pour apprendre.
+fraction-train = 1.0
+
+# Proportion des clients sélectionnés pour évaluer.
+fraction-evaluate = 1.0
+
+# Nombre minimal de clients sélectionnés.
+min-train-nodes = 1
+min-evaluate-nodes = 1
+
+# Nombre minimal de clients disponibles.
+min-available-nodes = 1
+
+# Temps maximal d'attente des réponses en secondes.
+round-timeout = 180.0
+
+
+# ==================================================
+# 6. SIMULATION DES DÉCONNEXIONS
+# ==================================================
+
+# Activation de la simulation.
+simulate-dropout = false
+
+# Identifiant du client qui devra échouer.
+dropout-client = 1
+
+# Round pendant lequel la défaillance intervient.
+dropout-round = 2
+
+# ==================================================
+# 7. CONFIGURATION DE L'ÉVALUATION CENTRALISÉE
+# ==================================================
+
+# Activer ou désactiver l'évaluation côté serveur.
+centralized-evaluation = true
+
+# Nombre d'observations du jeu de test global.
+test-num-samples = 1000
+
+# Graine indépendante de celle de l'entraînement.
+# Elle permet de conserver les mêmes données de test
+# entre les différentes expériences.
+test-seed = 2026
+
+# Taille des batches pendant l'évaluation globale.
+test-batch-size = 64
+
+# ==================================================
+# 8. CONFIGURATION DU MONITORING DES COMMUNICATIONS
+# ==================================================
+
+# true : mesurer le coût des communications Flower.
+# false : utiliser les stratégies originales.
+communication-monitoring = true
+
+
+# ==================================================
+# CONFIGURATION DE LA SAUVEGARDE DU MODÈLE GLOBAL
+# ==================================================
+
+# Activer ou désactiver la sauvegarde automatique.
+save-global-model = true
+
+# Dossier de sauvegarde des modèles.
+# Un chemin relatif sera résolu depuis le dossier
+# personnel de l'utilisateur.
+checkpoint-dir = "d4-checkpoints"
+
+# ==================================================
+# CONFIGURATION DE L'EXPORT DES MÉTRIQUES
+# ==================================================
+
+# Activer ou désactiver l'enregistrement des résultats.
+export-metrics = true
+
+# Dossier de sauvegarde des résultats.
+# Un chemin relatif sera résolu depuis le dossier
+# personnel de l'utilisateur, comme pour les checkpoints.
+results-dir = "d4-results"
