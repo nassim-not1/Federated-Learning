@@ -136,6 +136,14 @@ ou en attente sans relancer ceux déjà terminés :
 python run_experiments.py --resume "C:\\Users\\<nom>\\d4-results\\campaign_<id>"
 ```
 
+Un timeout du processus local n'arrête pas nécessairement le run déjà soumis au
+SuperLink. Le manifeste enregistre alors `remote-state-uncertain=true` et le
+runner suspend la campagne sans lancer le scénario suivant. Avant toute reprise,
+il vérifie `flwr list local-deployment --format json` : la liste doit être
+accessible et ne contenir aucun run actif. Si le SuperLink est inaccessible ou
+qu'un run reste actif, la reprise est refusée. Le runner n'arrête jamais un run
+automatiquement; vérifie son état avant de relancer la commande.
+
 Le nombre demandé est contrôlé dans les exports de chaque round. Le `dropout-client`
 désigne un `partition-id` Flower, et non l'identifiant réseau du SuperNode.
 

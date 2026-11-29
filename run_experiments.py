@@ -23,7 +23,18 @@ PROJECT_DIR = Path(__file__).resolve().parent
 SUPERLINK = "local-deployment"
 MANIFEST_VERSION = "1.0"
 PROCESS_TIMEOUT_DEFAULT = 3600
+REMOTE_STATE_TIMEOUT = 30
+REMOTE_RUN_LIST_LIMIT = 1000
 logger = logging.getLogger("d4.experiments")
+
+
+class RemoteRunStateUncertainError(RuntimeError):
+    """Un run Flower peut encore être actif sur le SuperLink."""
+
+    def __init__(self, message: str, *, failure_kind: str = "remote-state-uncertain") -> None:
+        super().__init__(message)
+        self.failure_kind = failure_kind
+
 
 EXPERIMENTS = [
     {"name": "E01_fedavg_iid", "strategy": "fedavg", "non-iid": False, "simulate-dropout": False},
@@ -220,12 +231,16 @@ def run_experiment(
             timeout=process_timeout,
         )
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError(
-            f"Délai local de {process_timeout:g}s dépassé; l'état d'un run déjà soumis "
-            "au SuperLink doit être vérifié séparément."
+        raise RemoteRunStateUncertainError(
+            f"Timeout local après {process_timeout:g}s; un run Flower distant peut encore être actif "
+            "et son état doit être vérifié séparément.",
+            failure_kind="process-timeout",
         ) from error
     except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"La commande Flower a échoué (code {error.returncode}).") from error
+        raise RemoteRunStateUncertainError(
+            "La CLI Flower a échoué après un éventuel envoi; l'état distant doit être vérifié.",
+            failure_kind="remote-state-uncertain",
+        ) from error
     except OSError as error:
         raise RuntimeError(f"Impossible de lancer Flower: {error}") from error
 
@@ -311,7 +326,196 @@ def _load_manifest(path: Path) -> tuple[Path, dict]:
             raise ValueError(f"Entrée de scénario invalide dans le manifeste: {name}.")
         if entry["status"] == "completed" and not isinstance(entry.get("summary"), dict):
             raise ValueError(f"Résumé absent pour le scénario terminé: {name}.")
+    if "remote-state-uncertain" in manifest and not isinstance(
+        manifest["remote-state-uncertain"], bool
+    ):
+        raise ValueError("Le champ remote-state-uncertain doit être booléen.")
     return manifest_path, manifest
+
+
+def _failure_kind(error: BaseException) -> str | None:
+    """Repère un timeout même s'il est enveloppé par une exception métier."""
+
+    current: BaseException | None = error
+    visited: set[int] = set()
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        if isinstance(current, RemoteRunStateUncertainError):
+            return current.failure_kind
+        if isinstance(current, subprocess.TimeoutExpired):
+            return "process-timeout"
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _manifest_needs_remote_check(manifest: dict) -> bool:
+    """Les statuts locaux running/interrupted ne prouvent pas l'arrêt distant."""
+
+    if manifest.get("remote-state-uncertain") is True or manifest.get("status") in {
+        "running",
+        "interrupted",
+    }:
+        return True
+    for entry in manifest["scenarios"].values():
+        if entry["status"] in {"running", "interrupted"} or (
+            entry.get("remote-state-uncertain") is True and not entry.get("remote-state-resolution")
+        ):
+            return True
+        for attempt in entry["attempts"]:
+            unresolved = attempt.get("remote-state-uncertain") is True and not attempt.get(
+                "remote-state-resolution"
+            )
+            if attempt.get("status") in {"running", "interrupted"} or unresolved:
+                return True
+    return False
+
+
+def _verify_remote_idle() -> dict:
+    """Autorise une reprise uniquement après une liste Flower accessible et inactive."""
+
+    command = [
+        _flower_executable(),
+        "list",
+        SUPERLINK,
+        "--limit",
+        str(REMOTE_RUN_LIST_LIMIT),
+        "--format",
+        "json",
+    ]
+    try:
+        response = subprocess.run(
+            command,
+            cwd=PROJECT_DIR,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=REMOTE_STATE_TIMEOUT,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise RemoteRunStateUncertainError(
+            f"Impossible de confirmer l'état du SuperLink ({type(error).__name__}); reprise bloquée."
+        ) from error
+
+    try:
+        payload = json.loads(response.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RemoteRunStateUncertainError(
+            "La réponse de flwr list est illisible; reprise bloquée."
+        ) from error
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        raise RemoteRunStateUncertainError(
+            "Flower n'a pas confirmé la liste des runs; reprise bloquée."
+        )
+    runs = payload.get("runs")
+    if not isinstance(runs, list):
+        raise RemoteRunStateUncertainError(
+            "La réponse de flwr list ne contient pas une liste de runs; reprise bloquée."
+        )
+    if len(runs) >= REMOTE_RUN_LIST_LIMIT:
+        raise RemoteRunStateUncertainError(
+            "La liste Flower peut être tronquée; reprise bloquée par sécurité."
+        )
+    active_runs = [
+        run
+        for run in runs
+        if not isinstance(run, dict) or not str(run.get("status", "")).startswith("finished:")
+    ]
+    if active_runs:
+        details = [
+            f"{run.get('run-id', '?')} ({run.get('status', 'statut inconnu')})"
+            if isinstance(run, dict)
+            else "run illisible"
+            for run in active_runs
+        ]
+        raise RemoteRunStateUncertainError(
+            "Run(s) Flower encore actif(s): " + ", ".join(details) + ". Reprise bloquée."
+        )
+    return {
+        "verified-at": datetime.now(timezone.utc).isoformat(),
+        "method": "flwr list --format json",
+        "active-runs": 0,
+    }
+
+
+def _record_attempt_failure(manifest: dict, entry: dict, attempt: dict, error: Exception) -> bool:
+    """Enregistre l'échec et retourne True si l'état distant reste incertain."""
+
+    failure_kind = _failure_kind(error)
+    message = str(error)
+    attempt.update(
+        {
+            "status": "failed",
+            "finished-at": datetime.now(timezone.utc).isoformat(),
+            "error": message,
+            "failure-kind": failure_kind or "experiment-error",
+            "remote-state-uncertain": failure_kind is not None,
+        }
+    )
+    attempt.setdefault("run-id", None)
+    entry["status"] = "failed"
+    entry["error"] = message
+    entry["failure-kind"] = failure_kind or "experiment-error"
+    entry["remote-state-uncertain"] = failure_kind is not None
+    if failure_kind is not None:
+        manifest["remote-state-uncertain"] = True
+        manifest["failure-kind"] = failure_kind
+        manifest["error"] = message
+    return failure_kind is not None
+
+
+def _uncertain_failure_message(failure_kind: str | None) -> str:
+    if failure_kind == "process-timeout":
+        return (
+            "Timeout local détecté. Le run Flower distant peut encore être actif. "
+            "La campagne a été suspendue; vérifiez son état avant toute reprise. "
+            "Aucun nouveau scénario ne sera lancé."
+        )
+    return (
+        "La CLI Flower a échoué après un éventuel envoi. L'état distant reste incertain. "
+        "La campagne a été suspendue; vérifiez le SuperLink avant toute reprise. "
+        "Aucun nouveau scénario ne sera lancé."
+    )
+
+
+def _persist_manifest_after_error(path: Path, manifest: dict) -> bool:
+    """Tente d'enregistrer l'état sans masquer l'erreur qui a déclenché le traitement."""
+
+    try:
+        _write_manifest(path, manifest)
+    except Exception:
+        logger.exception(
+            "Impossible de persister le manifeste; l'erreur initiale reste prioritaire."
+        )
+        return False
+    return True
+
+
+def _mark_campaign_interrupted(manifest: dict) -> None:
+    """Conserve l'historique et signale toute tentative laissée en cours."""
+
+    remote_uncertain = False
+    for entry in manifest["scenarios"].values():
+        if entry["status"] == "running":
+            entry["status"] = "interrupted"
+            entry["remote-state-uncertain"] = True
+            remote_uncertain = True
+        for attempt in entry["attempts"]:
+            if attempt["status"] == "running":
+                attempt.update(
+                    {
+                        "status": "interrupted",
+                        "finished-at": datetime.now(timezone.utc).isoformat(),
+                        "failure-kind": "user-interrupt",
+                        "remote-state-uncertain": True,
+                    }
+                )
+                attempt.setdefault("run-id", None)
+                remote_uncertain = True
+    manifest["status"] = "interrupted"
+    manifest["finished-at"] = datetime.now(timezone.utc).isoformat()
+    if remote_uncertain:
+        manifest["remote-state-uncertain"] = True
+        manifest["failure-kind"] = "user-interrupt"
 
 
 def _new_campaign(defaults: dict, args) -> tuple[Path, dict]:
@@ -353,6 +557,7 @@ def _new_campaign(defaults: dict, args) -> tuple[Path, dict]:
         "schema-version": MANIFEST_VERSION,
         "campaign-id": campaign_id,
         "status": "pending",
+        "remote-state-uncertain": False,
         "created-at": datetime.now(timezone.utc).isoformat(),
         "parameters": {
             "clients": clients,
@@ -436,18 +641,48 @@ def main(argv: list[str] | None = None) -> int:
             or common_config["min-available-nodes"] != clients
         ):
             raise ValueError("Le manifeste ne respecte pas le nombre de clients déclaré.")
+        remote_verification = None
+        if _manifest_needs_remote_check(manifest):
+            try:
+                remote_verification = _verify_remote_idle()
+            except RemoteRunStateUncertainError as error:
+                manifest["remote-state-uncertain"] = True
+                manifest.setdefault("failure-kind", "remote-state-uncertain")
+                manifest["remote-state-check-error"] = str(error)
+                _persist_manifest_after_error(manifest_path, manifest)
+                logger.error(
+                    "Reprise suspendue. Vérifiez l'état distant avec `flwr list %s`. "
+                    "Aucun nouveau scénario n'a été lancé ni arrêté: %s",
+                    SUPERLINK,
+                    error,
+                )
+                return 1
+            manifest["remote-state-uncertain"] = False
+            manifest.pop("failure-kind", None)
+            manifest.pop("error", None)
+            manifest.pop("remote-state-check-error", None)
+            manifest["remote-state-verified-at"] = remote_verification["verified-at"]
+            manifest["remote-state-verification"] = remote_verification["method"]
+            for entry in manifest["scenarios"].values():
+                if entry.get("remote-state-uncertain") is True:
+                    entry["remote-state-uncertain"] = False
+                    entry["remote-state-resolution"] = remote_verification
+                for attempt in entry["attempts"]:
+                    if attempt.get("remote-state-uncertain") is True:
+                        attempt["remote-state-resolution"] = remote_verification
         for entry in manifest["scenarios"].values():
             if entry["status"] in {"running", "interrupted"}:
                 entry["status"] = "failed"
                 entry["error"] = (
                     "Processus précédent interrompu avant l'état final; nouvel essai créé."
                 )
-                if entry["attempts"] and entry["attempts"][-1]["status"] == "running":
-                    entry["attempts"][-1].update(
+            for attempt in entry["attempts"]:
+                if attempt["status"] == "running":
+                    attempt.update(
                         {
                             "status": "interrupted",
                             "finished-at": datetime.now(timezone.utc).isoformat(),
-                            "error": entry["error"],
+                            "error": "Tentative locale interrompue; état distant vérifié séparément.",
                         }
                     )
     else:
@@ -512,6 +747,8 @@ def main(argv: list[str] | None = None) -> int:
             entry["status"] = "completed"
             entry["summary"] = summary
             entry.pop("error", None)
+            entry.pop("failure-kind", None)
+            entry["remote-state-uncertain"] = False
             summaries = [
                 manifest["scenarios"][name]["summary"]
                 for name in manifest["scenario-order"]
@@ -524,47 +761,60 @@ def main(argv: list[str] | None = None) -> int:
             active_attempt = None
             active_entry = None
     except KeyboardInterrupt:
-        if active_entry and active_entry["attempts"]:
-            active_entry["status"] = "interrupted"
-            active_entry["attempts"][-1].update(
-                {
-                    "status": "interrupted",
-                    "finished-at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-        manifest["status"] = "interrupted"
-        _write_manifest(manifest_path, manifest)
+        _mark_campaign_interrupted(manifest)
+        _persist_manifest_after_error(manifest_path, manifest)
         logger.warning(
-            "Campagne interrompue localement; vérifier séparément les runs éventuellement soumis au SuperLink."
+            "Campagne interrompue localement. Un run distant peut rester actif; "
+            "vérifiez `flwr list %s` avant toute reprise.",
+            SUPERLINK,
         )
         return 130
     except Exception as error:
         if active_entry and active_entry["attempts"]:
-            active_entry["status"] = "failed"
-            active_entry["error"] = str(error)
-            active_entry["attempts"][-1].update(
-                {
-                    "status": "failed",
-                    "finished-at": datetime.now(timezone.utc).isoformat(),
-                    "error": str(error),
-                }
+            remote_uncertain = _record_attempt_failure(
+                manifest, active_entry, active_entry["attempts"][-1], error
             )
-            _write_manifest(manifest_path, manifest)
+            if remote_uncertain:
+                manifest["status"] = "failed"
+                manifest["finished-at"] = datetime.now(timezone.utc).isoformat()
+                persisted = _persist_manifest_after_error(manifest_path, manifest)
+                logger.error(
+                    "%s%s",
+                    _uncertain_failure_message(active_entry["attempts"][-1].get("failure-kind")),
+                    "" if persisted else " Le manifeste n'a pas pu être enregistré.",
+                )
+                return 1
+            if not _persist_manifest_after_error(manifest_path, manifest):
+                logger.error(
+                    "Campagne arrêtée: l'échec n'a pas pu être enregistré dans le manifeste."
+                )
+                return 1
             logger.exception("Scénario en échec: %s", active_entry)
             active_attempt = None
             active_entry = None
             # Continue with the next scenario; successful attempts stay preserved.
-            return _continue_after_failure(
-                manifest_path,
-                manifest,
-                campaign_dir,
-                defaults,
-                args,
-                start_after=experiment_name,
-            )
+            try:
+                return _continue_after_failure(
+                    manifest_path,
+                    manifest,
+                    campaign_dir,
+                    defaults,
+                    args,
+                    start_after=experiment_name,
+                )
+            except KeyboardInterrupt:
+                _mark_campaign_interrupted(manifest)
+                _persist_manifest_after_error(manifest_path, manifest)
+                logger.warning(
+                    "Campagne interrompue pendant la poursuite. Vérifiez `flwr list %s` "
+                    "avant toute reprise.",
+                    SUPERLINK,
+                )
+                return 130
         manifest["status"] = "failed"
         manifest["error"] = str(error)
-        _write_manifest(manifest_path, manifest)
+        manifest["finished-at"] = datetime.now(timezone.utc).isoformat()
+        _persist_manifest_after_error(manifest_path, manifest)
         logger.exception("Campagne interrompue avant le lancement d'un scénario.")
         return 1
 
@@ -630,29 +880,26 @@ def _continue_after_failure(manifest_path, manifest, campaign_dir, defaults, arg
             entry["summary"] = summary
             entry.pop("error", None)
         except KeyboardInterrupt:
-            entry["status"] = "interrupted"
-            attempt.update(
-                {
-                    "status": "interrupted",
-                    "finished-at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-            manifest["status"] = "interrupted"
-            _write_manifest(manifest_path, manifest)
+            _mark_campaign_interrupted(manifest)
+            _persist_manifest_after_error(manifest_path, manifest)
             logger.warning(
-                "Campagne interrompue localement; vérifier séparément les runs éventuellement soumis au SuperLink."
+                "Campagne interrompue localement. Un run distant peut rester actif; "
+                "vérifiez `flwr list %s` avant toute reprise.",
+                SUPERLINK,
             )
             return 130
         except Exception as error:
-            entry["status"] = "failed"
-            entry["error"] = str(error)
-            attempt.update(
-                {
-                    "status": "failed",
-                    "finished-at": datetime.now(timezone.utc).isoformat(),
-                    "error": str(error),
-                }
-            )
+            remote_uncertain = _record_attempt_failure(manifest, entry, attempt, error)
+            if remote_uncertain:
+                manifest["status"] = "failed"
+                manifest["finished-at"] = datetime.now(timezone.utc).isoformat()
+                persisted = _persist_manifest_after_error(manifest_path, manifest)
+                logger.error(
+                    "%s%s",
+                    _uncertain_failure_message(attempt.get("failure-kind")),
+                    "" if persisted else " Le manifeste n'a pas pu être enregistré.",
+                )
+                return 1
             logger.exception("Scénario en échec: %s", name)
         summaries = [
             manifest["scenarios"][item]["summary"]

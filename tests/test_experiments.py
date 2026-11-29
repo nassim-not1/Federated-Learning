@@ -1,4 +1,5 @@
 import subprocess
+import json
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock
@@ -7,6 +8,7 @@ import pytest
 from flwr.common.config import parse_config_args
 
 from run_experiments import (
+    RemoteRunStateUncertainError,
     _validate_result,
     _load_manifest,
     _new_campaign,
@@ -171,6 +173,285 @@ def test_process_timeout_is_reported_without_claiming_remote_cancellation(monkey
     mocked_run.assert_called_once()
     assert mocked_run.call_args.kwargs["timeout"] == 1
     assert "shell" not in mocked_run.call_args.kwargs
+
+
+def test_flower_cli_failure_is_classified_as_remote_state_uncertain(monkeypatch, tmp_path):
+    experiment = {
+        "name": "E02_fedavg_non_iid",
+        "strategy": "fedavg",
+        "non-iid": True,
+        "simulate-dropout": False,
+    }
+    config = load_project_config(Path(__file__).resolve().parents[1] / "pyproject.toml")
+    config.update({"min-train-nodes": 2, "min-available-nodes": 2})
+    monkeypatch.setattr(run_experiments, "_flower_executable", lambda: "flwr")
+    process_error = subprocess.CalledProcessError(2, ["flwr", "run"])
+    monkeypatch.setattr(run_experiments.subprocess, "run", Mock(side_effect=process_error))
+
+    with pytest.raises(RemoteRunStateUncertainError) as raised:
+        run_experiments.run_experiment(
+            experiment,
+            "campaign-test",
+            config,
+            clients=2,
+            dropout_client=1,
+            attempt_dir=tmp_path / "attempt",
+            process_timeout=30,
+        )
+
+    assert raised.value.failure_kind == "remote-state-uncertain"
+    assert raised.value.__cause__ is process_error
+
+
+def _campaign_defaults(monkeypatch, tmp_path):
+    config = load_project_config(Path(__file__).resolve().parents[1] / "pyproject.toml")
+    config["results-dir"] = str(tmp_path)
+    monkeypatch.setattr(run_experiments, "load_project_config", lambda _: config)
+    return config
+
+
+def _wrapped_process_timeout():
+    try:
+        raise subprocess.TimeoutExpired("flwr", 1)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("timeout encapsulé par le validateur") from error
+
+
+def _wrapped_process_timeout_error():
+    try:
+        _wrapped_process_timeout()
+    except RuntimeError as error:
+        return error
+    raise AssertionError("Le timeout simulé devait lever une exception.")
+
+
+def _successful_run_result(run_id="safe-run"):
+    return {
+        "run-id": run_id,
+        "completed-rounds": 1,
+        "checkpoint-path": None,
+        "rounds": [
+            {
+                "round": 0,
+                "global-accuracy": 0.5,
+                "global-loss": 0.7,
+                "cumulative-bytes": 0,
+                "round-duration": 0.1,
+                "failed-clients": 0,
+            },
+            {
+                "round": 1,
+                "global-accuracy": 0.8,
+                "global-loss": 0.4,
+                "cumulative-bytes": 100,
+                "round-duration": 0.2,
+                "failed-clients": 0,
+            },
+        ],
+    }
+
+
+def test_timeout_suspends_campaign_after_one_attempt_and_persists_manifest(monkeypatch, tmp_path):
+    _campaign_defaults(monkeypatch, tmp_path)
+    run_experiment = Mock(side_effect=lambda *args, **kwargs: _wrapped_process_timeout())
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--quick", "--rounds", "3"])
+
+    assert exit_code != 0
+    run_experiment.assert_called_once()
+    manifests = list(tmp_path.glob("campaign_*/manifest.json"))
+    assert len(manifests) == 1
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest["status"] == "failed"
+    assert manifest["remote-state-uncertain"] is True
+    assert manifest["failure-kind"] == "process-timeout"
+    failed_entry = manifest["scenarios"]["E02_fedavg_non_iid"]
+    assert failed_entry["status"] == "failed"
+    attempt = failed_entry["attempts"][-1]
+    assert attempt["remote-state-uncertain"] is True
+    assert attempt["failure-kind"] == "process-timeout"
+    assert attempt["run-id"] is None
+    assert manifest["scenarios"]["E04_fedprox_non_iid"]["attempts"] == []
+
+
+def test_timeout_preserves_completed_scenarios_in_resumed_campaign(monkeypatch, tmp_path):
+    defaults = _campaign_defaults(monkeypatch, tmp_path)
+    args = SimpleNamespace(clients=2, rounds=3, dropout_client=1, process_timeout=600.0, quick=True)
+    campaign_dir, manifest = _new_campaign(defaults, args)
+    completed_name = manifest["scenario-order"][0]
+    completed_entry = manifest["scenarios"][completed_name]
+    completed_entry["status"] = "completed"
+    completed_entry["summary"] = {"experiment": completed_name, "final-accuracy": 0.8}
+    completed_entry["attempts"] = [{"attempt": 1, "status": "completed", "run-id": "already-done"}]
+    _write_manifest(campaign_dir / "manifest.json", manifest)
+    run_experiment = Mock(side_effect=lambda *args, **kwargs: _wrapped_process_timeout())
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--resume", str(campaign_dir)])
+
+    assert exit_code != 0
+    run_experiment.assert_called_once()
+    updated = json.loads((campaign_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert updated["scenarios"][completed_name] == completed_entry
+    assert updated["remote-state-uncertain"] is True
+
+
+def test_timeout_inside_continue_after_failure_stops_following_scenarios(monkeypatch, tmp_path):
+    _campaign_defaults(monkeypatch, tmp_path)
+    run_experiment = Mock(
+        side_effect=[
+            RuntimeError("erreur locale avant soumission"),
+            _wrapped_process_timeout_error(),
+        ]
+    )
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main([])
+
+    assert exit_code != 0
+    assert run_experiment.call_count == 2
+    manifests = list(tmp_path.glob("campaign_*/manifest.json"))
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest["scenarios"]["E01_fedavg_iid"]["status"] == "failed"
+    assert manifest["scenarios"]["E02_fedavg_non_iid"]["failure-kind"] == "process-timeout"
+    assert manifest["scenarios"]["E03_fedprox_iid"]["attempts"] == []
+
+
+@pytest.mark.parametrize(
+    "remote_response",
+    [
+        subprocess.TimeoutExpired("flwr list", 1),
+        SimpleNamespace(
+            stdout=json.dumps({"success": True, "runs": [{"run-id": "other", "status": "running"}]})
+        ),
+    ],
+    ids=["superlink-inaccessible", "another-run-active"],
+)
+def test_resume_blocks_when_remote_state_is_not_confirmed_idle(
+    monkeypatch, tmp_path, remote_response
+):
+    defaults = load_project_config(Path(__file__).resolve().parents[1] / "pyproject.toml")
+    defaults["results-dir"] = str(tmp_path)
+    args = SimpleNamespace(clients=2, rounds=3, dropout_client=1, process_timeout=600.0, quick=True)
+    campaign_dir, manifest = _new_campaign(defaults, args)
+    manifest["status"] = "failed"
+    manifest["remote-state-uncertain"] = True
+    _write_manifest(campaign_dir / "manifest.json", manifest)
+    mocked_subprocess = Mock()
+    if isinstance(remote_response, BaseException):
+        mocked_subprocess.side_effect = remote_response
+    else:
+        mocked_subprocess.return_value = remote_response
+    run_experiment = Mock()
+    monkeypatch.setattr(run_experiments, "_flower_executable", lambda: "flwr")
+    monkeypatch.setattr(run_experiments.subprocess, "run", mocked_subprocess)
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--resume", str(campaign_dir)])
+
+    assert exit_code != 0
+    run_experiment.assert_not_called()
+    mocked_subprocess.assert_called_once()
+    assert mocked_subprocess.call_args.args[0][1:3] == ["list", run_experiments.SUPERLINK]
+    assert all("stop" not in call.args[0] for call in mocked_subprocess.call_args_list)
+    unchanged = json.loads((campaign_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert unchanged["remote-state-uncertain"] is True
+
+
+def test_resume_after_confirmed_idle_preserves_attempt_history(monkeypatch, tmp_path):
+    defaults = load_project_config(Path(__file__).resolve().parents[1] / "pyproject.toml")
+    defaults["results-dir"] = str(tmp_path)
+    args = SimpleNamespace(clients=2, rounds=3, dropout_client=1, process_timeout=600.0, quick=True)
+    campaign_dir, manifest = _new_campaign(defaults, args)
+    first_name = manifest["scenario-order"][0]
+    stale_entry = manifest["scenarios"][first_name]
+    stale_entry.update(
+        {
+            "status": "running",
+            "failure-kind": "process-timeout",
+            "remote-state-uncertain": True,
+            "attempts": [
+                {
+                    "attempt": 1,
+                    "status": "running",
+                    "run-id": None,
+                    "failure-kind": "process-timeout",
+                    "remote-state-uncertain": True,
+                }
+            ],
+        }
+    )
+    manifest.update({"status": "failed", "remote-state-uncertain": True})
+    _write_manifest(campaign_dir / "manifest.json", manifest)
+    monkeypatch.setattr(run_experiments, "_flower_executable", lambda: "flwr")
+    monkeypatch.setattr(
+        run_experiments.subprocess,
+        "run",
+        Mock(return_value=SimpleNamespace(stdout=json.dumps({"success": True, "runs": []}))),
+    )
+
+    def successful_attempt(experiment, *args, **kwargs):
+        attempt = kwargs["attempt_dir"]
+        return _successful_run_result(
+            f"{experiment['name']}-new"
+        ), attempt / "results" / "metrics.json"
+
+    run_experiment = Mock(side_effect=successful_attempt)
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--resume", str(campaign_dir)])
+
+    assert exit_code == 0
+    assert run_experiment.call_count == 2
+    updated = json.loads((campaign_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert updated["status"] == "completed"
+    assert updated["remote-state-uncertain"] is False
+    first_attempts = updated["scenarios"][first_name]["attempts"]
+    assert first_attempts[0]["remote-state-uncertain"] is True
+    assert first_attempts[0]["remote-state-resolution"]["active-runs"] == 0
+    assert first_attempts[0]["status"] == "interrupted"
+    assert first_attempts[1]["status"] == "completed"
+
+
+def test_user_interrupt_records_uncertain_remote_state(monkeypatch, tmp_path):
+    _campaign_defaults(monkeypatch, tmp_path)
+    interruption = KeyboardInterrupt()
+    run_experiment = Mock(side_effect=interruption)
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--quick", "--rounds", "3"])
+
+    assert exit_code == 130
+    run_experiment.assert_called_once()
+    manifests = list(tmp_path.glob("campaign_*/manifest.json"))
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest["status"] == "interrupted"
+    assert manifest["remote-state-uncertain"] is True
+    attempt = manifest["scenarios"]["E02_fedavg_non_iid"]["attempts"][0]
+    assert attempt["failure-kind"] == "user-interrupt"
+    assert attempt["run-id"] is None
+
+
+def test_known_local_error_keeps_normal_campaign_continuation(monkeypatch, tmp_path):
+    _campaign_defaults(monkeypatch, tmp_path)
+
+    def attempt(experiment, *args, **kwargs):
+        if experiment["name"] == "E02_fedavg_non_iid":
+            raise OSError("Flower executable unavailable before submission")
+        return _successful_run_result(), kwargs["attempt_dir"] / "results" / "metrics.json"
+
+    run_experiment = Mock(side_effect=attempt)
+    monkeypatch.setattr(run_experiments, "run_experiment", run_experiment)
+
+    exit_code = run_experiments.main(["--quick", "--rounds", "3"])
+
+    assert exit_code == 1
+    assert run_experiment.call_count == 2
+    manifests = list(tmp_path.glob("campaign_*/manifest.json"))
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest["remote-state-uncertain"] is False
+    assert manifest["scenarios"]["E04_fedprox_non_iid"]["status"] == "completed"
 
 
 def test_campaign_manifest_records_clients_and_resume_preserves_parameters(tmp_path):

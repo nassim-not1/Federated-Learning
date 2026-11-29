@@ -70,14 +70,33 @@ par `null`. Le lecteur accepte les exports JSON historiques non versionnés et
 rejette une version inconnue, des clés dupliquées ou `NaN`/`Infinity` non
 standard. Le format local est distinct du payload MQTT ci-dessous.
 
+Le serveur exporte d'abord `running`, puis `completed` seulement après le retour
+de Flower, le chargement des poids et les sauvegardes activées. Une erreur de
+finalisation déclenche une tentative d'export `failed`; une interruption
+déclenche `interrupted`. Les métriques des rounds déjà agrégés sont conservées.
+`checkpoint-path` reste `null` tant qu'aucune sauvegarde n'a réussi; si un
+checkpoint a été écrit avant une erreur d'export, sa référence est conservée.
+Une erreur secondaire lors de l'export de diagnostic est journalisée sans
+masquer l'exception initiale. Si le stockage est inaccessible, l'écriture du
+statut terminal ne peut pas être garantie. Avec `export-metrics=false`, aucun
+fichier de métriques n'est créé; avec `save-global-model=false`, aucun
+checkpoint n'est créé.
+
 ## Manifeste et reprise de campagnes
 
 `run_experiments.py` écrit un `manifest.json` versionné. Chaque scénario garde
 son statut, ses tentatives et son résumé. Une nouvelle tentative reçoit un
 dossier indépendant ; les scénarios terminés ne sont pas relancés par
-`--resume`. Une exécution locale interrompue ou en échec ne prouve pas qu'un
-run déjà soumis au SuperLink a été annulé : son état distant doit être vérifié
-séparément.
+`--resume`. Un timeout local après l'appel à Flower marque
+`remote-state-uncertain=true`; aucun scénario suivant n'est soumis. Cette
+incertitude est aussi vérifiée pour les anciennes tentatives locales marquées
+`running` ou `interrupted`. La reprise appelle
+`flwr list local-deployment --format json` et n'est permise que si le SuperLink répond et si aucun run n'est
+actif. En cas de connexion impossible, de réponse illisible ou de run actif, la
+campagne reste suspendue. Aucun run n'est arrêté automatiquement, car le runner
+ne possède pas avec certitude son identifiant après une perte de processus.
+Après vérification, une nouvelle tentative utilise un dossier séparé et
+conserve l'historique et les résultats des précédentes tentatives.
 
 Le nombre de clients demandé est vérifié dans chaque round après l'export :
 nombre sélectionné, nombre de réponses et nombre de contributions agrégées.

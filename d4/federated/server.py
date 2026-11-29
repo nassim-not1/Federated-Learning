@@ -90,14 +90,37 @@ def run_federated_learning(grid: Grid, context: Context) -> None:
         )
         return False
 
+    checkpoint_path = None
+    result = None
+
+    def export_terminal_after_error(status: str, error: BaseException) -> None:
+        """Enregistre l'état terminal sans masquer l'erreur qui l'a provoqué."""
+
+        diagnostic_result = last_result if last_result is not None else result
+        try:
+            export_progress(
+                diagnostic_result,
+                status,
+                type(error).__name__,
+                checkpoint_path=checkpoint_path,
+            )
+        except BaseException as export_error:
+            logger.error(
+                "Impossible d'exporter le statut %s après %s; erreur secondaire %s.",
+                status,
+                type(error).__name__,
+                type(export_error).__name__,
+                exc_info=(type(export_error), export_error, export_error.__traceback__),
+            )
+
     logger.info(
         "Démarrage du run Flower: stratégie=%s, backend=%s, rounds=%s.",
         settings.strategy,
         settings.learning_backend,
         settings.num_server_rounds,
     )
-    export_progress(None, "running")
     try:
+        export_progress(None, "running")
         result = strategy.start(
             grid=grid,
             initial_arrays=initial_arrays,
@@ -108,40 +131,43 @@ def run_federated_learning(grid: Grid, context: Context) -> None:
             evaluate_fn=evaluate_fn,
             should_stop=on_round_end,
         )
-    except KeyboardInterrupt:
-        export_progress(last_result, "interrupted", "KeyboardInterrupt")
+        if result is not None:
+            last_result = result
+
+        final_status = (
+            "completed" if len(completed_rounds) == settings.num_server_rounds else "failed"
+        )
+        if completed_rounds:
+            result_arrays = getattr(result, "arrays", None)
+            if result_arrays is not None:
+                backend.load_state_dict(global_model, result_arrays.to_torch_state_dict())
+                if settings.save_global_model:
+                    checkpoint_path = save_global_model(
+                        model=global_model,
+                        config=cfg,
+                        run_id=context.run_id,
+                        backend=settings.learning_backend,
+                    )
+                    logger.info("Checkpoint sauvegardé : %s", checkpoint_path)
+        else:
+            logger.error("Aucune agrégation réussie; aucun checkpoint n'est créé.")
+
+        if settings.communication_monitoring:
+            print_communication_summary(strategy)
+        export_progress(result, final_status, checkpoint_path=checkpoint_path)
+        if final_status == "completed":
+            logger.info("Apprentissage fédéré terminé avec succès.")
+        else:
+            logger.error(
+                "Run incomplet : %s agrégations réussies sur %s.",
+                len(completed_rounds),
+                settings.num_server_rounds,
+            )
+    except KeyboardInterrupt as error:
+        export_terminal_after_error("interrupted", error)
         logger.warning("Run Flower interrompu par l'utilisateur.")
         raise
     except Exception as error:
-        export_progress(last_result, "failed", type(error).__name__)
+        export_terminal_after_error("failed", error)
         logger.exception("Échec du run Flower.")
         raise
-
-    final_status = "completed" if len(completed_rounds) == settings.num_server_rounds else "failed"
-    checkpoint_path = None
-    if completed_rounds:
-        result_arrays = getattr(result, "arrays", None)
-        if result_arrays is not None:
-            backend.load_state_dict(global_model, result_arrays.to_torch_state_dict())
-            if settings.save_global_model:
-                checkpoint_path = save_global_model(
-                    model=global_model,
-                    config=cfg,
-                    run_id=context.run_id,
-                    backend=settings.learning_backend,
-                )
-                logger.info("Checkpoint sauvegardé : %s", checkpoint_path)
-    else:
-        logger.error("Aucune agrégation réussie; aucun checkpoint n'est créé.")
-
-    if settings.communication_monitoring:
-        print_communication_summary(strategy)
-    export_progress(result, final_status, checkpoint_path=checkpoint_path)
-    if final_status == "completed":
-        logger.info("Apprentissage fédéré terminé avec succès.")
-    else:
-        logger.error(
-            "Run incomplet : %s agrégations réussies sur %s.",
-            len(completed_rounds),
-            settings.num_server_rounds,
-        )
